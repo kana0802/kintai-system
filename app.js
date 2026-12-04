@@ -2,7 +2,7 @@
  * 勤怠打刻アプリ（タブレット側 / RC-S300 を WebUSB で制御）
  *
  * 操作の流れ:
- *   1. 「リーダーに接続」で PASORI RC-S300 に WebUSB 接続
+ *   1. 画面を開くと PASORI RC-S300 に WebUSB で自動接続（初回だけ「リーダーに接続」で許可）
  *   2. ユーザーが【出勤】または【退勤】ボタンを押す（種別が決まる）
  *   3. カードをかざすと、その種別＋IDm を GAS へ送信し記録
  *   4. 結果を表示 → 自動で最初のボタン選択画面に戻る
@@ -629,10 +629,30 @@ async function readOnce() {
 }
 
 // ---- ポーリングループ ------------------------------------------------
+// 開き直したあとに古いループが動き続けないよう、ループごとに番号を振る
+let pollGen = 0;
+
 async function pollLoop() {
-  while (polling && device) {
+  const gen = ++pollGen;
+  let errors = 0;
+  while (polling && device && gen === pollGen) {
+    let card;
     try {
-      const card = await readOnce(); // { type:'F'|'A', id } または null
+      card = await withTimeout(readOnce(), READ_TIMEOUT_MS); // { type:'F'|'A', id } または null
+      errors = 0;
+    } catch (err) {
+      if (gen !== pollGen) return;
+      // 抜かれた場合は disconnect イベントの側で片付くので、ここでは何もしない
+      if (!device) return;
+      if (err.message === 'TIMEOUT') { recoverReader('応答がありません'); return; }
+      errors++;
+      log('読取エラー: ' + err.message);
+      if (errors >= MAX_READ_ERRORS) { recoverReader('読み取りエラーが続きました'); return; }
+      await sleep(500);
+      continue;
+    }
+    if (gen !== pollGen) return;
+    try {
       const now = Date.now();
       if (card) {
         // 同じカードが載りっぱなしの間は1回だけ処理する
@@ -647,7 +667,7 @@ async function pollLoop() {
         if (now - lastSeenAt > RETAP_RESET_MS) lastIdm = '';
       }
     } catch (err) {
-      log('読取エラー: ' + err.message);
+      log('処理エラー: ' + err.message);
       await sleep(500);
     }
     await sleep(400);
@@ -1168,37 +1188,147 @@ function closeHistory() {
 }
 
 // ==== USB 接続処理 =====================================================
+//
+// 「リーダーに接続」ボタンを押さなくても、次のときに自動でつなぐ:
+//   - 画面を開いたとき（一度でも許可したリーダーなら、確認ダイアログ無しで開ける）
+//   - リーダーが差し込まれた／タブレットが認識し直したとき（USB の connect イベント）
+//   - 画面が前面に戻ったとき（スリープ明けなど）
+//   - 読み取りが続けて失敗したとき・応答が返ってこないとき（いったん閉じて開き直す）
+//
+// 自動接続は requestDevice（機器選択ダイアログ）を出せない（利用者の操作が要るため）。
+// 一度も許可していない端末では、最初の1回だけボタンから接続してもらう。
+
+const AUTO_RETRY_MS = [1000, 2000, 3000, 5000, 8000]; // 自動接続を試す間隔（全部失敗したら諦める）
+const READ_TIMEOUT_MS = 5000;   // 1回の読み取りがこれ以上かかったら、リーダーが固まったとみなす
+const MAX_READ_ERRORS = 5;      // 読み取りエラーがこの回数続いたら、開き直す
+
+let connecting = false;         // 接続処理の二重実行を防ぐ
+let autoTimer = null;
+
+function findGranted_(list) {
+  return list.find(d => d.vendorId === SONY_VENDOR_ID) || null;
+}
+
+/** リーダーを開いて読み取りを始める。失敗したら例外を投げる */
+async function openReader(dev) {
+  // 前回の接続が閉じきれずに残っていると open が失敗するので、先に閉じる
+  if (dev.opened) { try { await dev.close(); } catch (e) {} }
+
+  await dev.open();
+  if (dev.configuration === null) await dev.selectConfiguration(1);
+
+  // ベンダ固有インタフェース(class 255)を選ぶ
+  const intf = dev.configuration.interfaces.find(
+    i => i.alternate.interfaceClass === 255
+  );
+  if (!intf) throw new Error('対応インタフェースが見つかりません');
+  epIn = intf.alternate.endpoints.find(e => e.direction === 'in').endpointNumber;
+  epOut = intf.alternate.endpoints.find(e => e.direction === 'out').endpointNumber;
+  await dev.claimInterface(intf.interfaceNumber);
+
+  device = dev;
+  setConnected(true);
+  polling = true;
+  pollLoop();
+}
+
+/** 読み取りを止めてリーダーを閉じる（抜かれていても例外にしない） */
+async function closeReader() {
+  polling = false;
+  const dev = device;
+  device = null;
+  if (dev && dev.opened) { try { await dev.close(); } catch (e) {} }
+}
+
+/** 「リーダーに接続」「再接続」ボタン。許可が無ければ機器選択ダイアログを出す */
 async function connect() {
   unlockAudio();
+  if (connecting) return;
+  connecting = true;
+  cancelAutoConnect();
   try {
+    await closeReader();
     // 既に許可済みのデバイスがあれば選択ダイアログ無しで使う
-    const granted = await navigator.usb.getDevices();
-    device = granted.find(d => d.vendorId === SONY_VENDOR_ID) || null;
-    if (!device) {
-      device = await navigator.usb.requestDevice({ filters: [{ vendorId: SONY_VENDOR_ID }] });
+    let dev = findGranted_(await navigator.usb.getDevices());
+    if (!dev) {
+      dev = await navigator.usb.requestDevice({ filters: [{ vendorId: SONY_VENDOR_ID }] });
     }
-
-    await device.open();
-    if (device.configuration === null) await device.selectConfiguration(1);
-
-    // ベンダ固有インタフェース(class 255)を選ぶ
-    const intf = device.configuration.interfaces.find(
-      i => i.alternate.interfaceClass === 255
-    );
-    if (!intf) throw new Error('対応インタフェースが見つかりません');
-    epIn = intf.alternate.endpoints.find(e => e.direction === 'in').endpointNumber;
-    epOut = intf.alternate.endpoints.find(e => e.direction === 'out').endpointNumber;
-    await device.claimInterface(intf.interfaceNumber);
-
-    setConnected(true);
+    await openReader(dev);
     log('接続成功');
-    polling = true;
-    pollLoop();
   } catch (err) {
     setConnected(false);
     log('接続失敗: ' + err.message);
     alert('接続に失敗しました: ' + err.message);
+  } finally {
+    connecting = false;
   }
+}
+
+function cancelAutoConnect() {
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+}
+
+/**
+ * 利用者の操作なしで接続する。失敗しても警告は出さず、間隔を空けて何度か試す。
+ * （電源を入れた直後は、タブレットがリーダーを認識し終わるまで少し時間がかかる）
+ */
+function autoConnect(reason, attempt = 0) {
+  if (!navigator.usb) return;
+  cancelAutoConnect();
+  if (attempt === 0) log('自動接続: ' + reason);
+  autoTimer = setTimeout(async () => {
+    autoTimer = null;
+    if (device && polling) return;   // すでにつながっている
+    if (connecting) return;
+    connecting = true;
+    let ok = false;
+    try {
+      const dev = findGranted_(await navigator.usb.getDevices());
+      if (!dev) {
+        // 抜けている・まだ認識されていない・この端末で一度も許可していない、のどれか
+        if (attempt === 0) log('自動接続: リーダーが見つかりません（差し込むと自動でつなぎます）');
+        $('status').textContent = 'リーダーが見つかりません。差し込むと自動でつながります';
+      } else {
+        await openReader(dev);
+        log('自動接続: 接続しました');
+        ok = true;
+      }
+    } catch (err) {
+      setConnected(false);
+      log('自動接続: 失敗（' + (attempt + 1) + '回目）' + err.message);
+    } finally {
+      connecting = false;
+    }
+    if (!ok && attempt + 1 < AUTO_RETRY_MS.length) {
+      autoConnect(reason, attempt + 1);
+    } else if (!ok) {
+      $('status').textContent = 'リーダーにつながりません。「リーダーに接続」を押すか、ケーブルを差し直してください';
+    }
+  }, AUTO_RETRY_MS[attempt]);
+}
+
+/** 読み取り中にリーダーが固まったとき：閉じて開き直す */
+async function recoverReader(why) {
+  log('リーダーを開き直します: ' + why);
+  const dev = device;
+  polling = false;
+  device = null;
+  if (dev) {
+    // reset で固まった転送を打ち切る。効かない機種もあるので close も行う
+    try { await dev.reset(); } catch (e) {}
+    try { if (dev.opened) await dev.close(); } catch (e) {}
+  }
+  setConnected(false);
+  autoConnect('読み取りの不調から復旧');
+}
+
+/** 応答が返らないまま止まるのを防ぐため、時間切れで例外にする */
+function withTimeout(promise, ms) {
+  let t;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { t = setTimeout(() => reject(new Error('TIMEOUT')), ms); }),
+  ]).finally(() => clearTimeout(t));
 }
 
 function setConnected(on) {
@@ -1214,7 +1344,19 @@ if (navigator.usb) {
     if (e.device === device) {
       polling = false; device = null; setConnected(false);
       log('リーダーが切断されました');
-      $('status').textContent = 'リーダーが切断されました（再接続してください）';
+      $('status').textContent = 'リーダーが切断されました（差し直すと自動でつながります）';
+    }
+  });
+  // 差し込まれたとき・タブレットが認識し直したとき
+  navigator.usb.addEventListener('connect', (e) => {
+    if (e.device.vendorId !== SONY_VENDOR_ID) return;
+    if (device && polling) return;
+    autoConnect('リーダーが差し込まれました');
+  });
+  // スリープ明けなどで画面が前面に戻ったとき
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !(device && polling)) {
+      autoConnect('画面が表示されました');
     }
   });
 }
@@ -1339,6 +1481,9 @@ if (!navigator.usb) {
   $('status').textContent = 'この端末/ブラウザは WebUSB 非対応です';
   $('choose').style.display = 'none';
   $('connectBtn').disabled = true;
+} else {
+  // 画面を開いたら、許可済みのリーダーへ自動でつなぐ
+  autoConnect('画面を開きました');
 }
 
 // PWA: Service Worker 登録
