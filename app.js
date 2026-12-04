@@ -866,7 +866,7 @@ function gasRequest(paramsObj) {
 async function onCardDetected(idm) {
   log('カード検出 IDm=' + idm);
 
-  // 登録モード中なら、そのカードを確認済みの職員番号で登録する
+  // 登録モード中ならカードIDを取り込んで氏名入力ダイアログを開く
   if (uiState === 'enroll') {
     enrollCapture(idm);
     return;
@@ -927,95 +927,19 @@ function localTimeText(iso) {
 }
 
 // ---- 社員証の登録（新入職員用） -------------------------------------
-//
-// 職員番号を入れる → 人事管理システム（職員台帳）の氏名で確かめる → 社員証をかざす → 登録
-// 氏名は手で入力させない。打ち間違いや表記ゆれが社員マスタに残らないようにするため。
+let enrollIdm = '';
 
-let enrollStaffId = ''; // 確認が済んだ職員番号
-let enrollName = '';    // その人の氏名（台帳のもの）
-
-/** 「社員証を登録」: 職員番号の入力から始める */
-function openEnroll() {
-  // 番号を入れ終わってからリーダーが使えないと分かるのは二度手間なので、先に確かめる
+/** 登録モードに入る（カードをかざす待ち） */
+function toEnroll() {
   if (!device || !polling) { alertReaderNotReady(); return; }
   unlockAudio();
   stopSpeaking();
   clearArmTimers();
-  uiState = 'enrollInput'; // 入力中はカードを読んでも何もしない
-  enrollStaffId = '';
-  enrollName = '';
-  $('enrollStaffId').value = '';
-  showEnrollFound(null);
-  showEnrollMsg('');
-  $('enrollDlg').showModal();
-  setTimeout(() => $('enrollStaffId').focus(), 50);
-}
-
-function showEnrollMsg(text) {
-  $('enrollMsg').textContent = text;
-  $('enrollMsg').style.display = text ? 'block' : 'none';
-}
-
-/** 確認できた人を出す（null で消す）。出ている間だけ「登録」へ進める */
-function showEnrollFound(person) {
-  $('enrollFound').style.display = person ? 'block' : 'none';
-  $('enrollNext').style.display = person ? '' : 'none';
-  $('enrollLookup').style.display = person ? 'none' : '';
-  if (!person) return;
-  $('enrollName').textContent = person.name;
-  $('enrollCards').textContent = person.cards > 0
-    ? `すでに社員証が ${person.cards} 枚登録されています（もう1枚追加します）`
-    : '';
-}
-
-/** 職員番号から氏名を引く */
-async function enrollLookup() {
-  const staffId = $('enrollStaffId').value.trim();
-  if (!staffId) { showEnrollMsg('職員番号を入力してください'); return; }
-  showEnrollMsg('');
-  $('enrollLookup').disabled = true;
-  $('enrollLookup').textContent = '確認しています…';
-
-  const data = await gasRequest({ action: 'staffname', staffId: staffId });
-  log('氏名の確認: ' + (data.ok ? 'OK' : (data.message || 'NG')));
-
-  $('enrollLookup').disabled = false;
-  $('enrollLookup').textContent = '氏名を確認';
-  // 確認している間に番号が書き換えられていたら、古い結果は使わない
-  if ($('enrollStaffId').value.trim() !== staffId) return;
-
-  if (data.ok) {
-    enrollStaffId = staffId;
-    enrollName = data.name;
-    showEnrollFound(data);
-  } else {
-    showEnrollMsg(data.message || '確認できませんでした');
-  }
-}
-
-/** 番号を書き換えたら、確認をやり直してもらう */
-function enrollStaffIdChanged() {
-  if (!enrollStaffId) return;
-  enrollStaffId = '';
-  enrollName = '';
-  showEnrollFound(null);
-}
-
-function enrollCancel() {
-  $('enrollDlg').close();
-  toIdle();
-}
-
-/** 登録モードに入る（カードをかざす待ち） */
-function toEnroll() {
-  if (!enrollStaffId) return;
-  $('enrollDlg').close();
-  if (!device || !polling) { alertReaderNotReady(); toIdle(); return; }
-  clearArmTimers();
   uiState = 'enroll';
   lastIdm = '';
+  enrollIdm = '';
 
-  $('status').textContent = `登録：${enrollName} さんの社員証をかざしてください`;
+  $('status').textContent = '登録：社員証をかざしてください';
   $('choose').style.display = 'none';
   setElDisp('subActions', 'none');
   $('panel').style.display  = 'none';
@@ -1037,47 +961,42 @@ function toEnroll() {
   armTimer = setTimeout(() => { log('時間切れのため選択に戻ります'); toIdle(); }, ARM_TIMEOUT_SEC * 1000);
 }
 
-/** 登録モードでカードを読めたら、そのまま登録する */
-async function enrollCapture(idm) {
+/** 登録モードでカードを読めたら、氏名入力ダイアログを開く */
+function enrollCapture(idm) {
   clearArmTimers();
-  uiState = 'result'; // 登録が終わるまで、次にかざされたカードは読まない
+  stopWaiting(); // 氏名を入力してもらう間は鳴らさない
+  enrollIdm = idm;
+  uiState = 'result'; // ダイアログ入力中は打刻・再検出をしない中立状態
   $('count').textContent = '';
+  $('status').textContent = '';
+  $('enrollIdm').textContent = idm;
+  $('enrollName').value = '';
+  setElVal('enrollStaffId', '');
+  $('enrollDlg').showModal();
+  setTimeout(() => $('enrollName').focus(), 50);
   if (navigator.vibrate) { try { navigator.vibrate(80); } catch (e) {} }
   beepRead();
+}
+
+/** 氏名を入力して「登録する」を押したとき */
+async function enrollSubmit() {
+  const name = $('enrollName').value.trim();
+  if (!name) { alert('氏名を入力してください'); return; }
+  // 職員番号はPC打刻の一覧で同姓同名を見分けるために使う（未入力でも登録はできる）
+  const staffId = elVal('enrollStaffId').trim();
+  const idm = enrollIdm;
+  $('enrollDlg').close();
+
   $('status').textContent = '登録しています…';
+  startWaiting();
+  const data = await gasRequest({ action: 'register', idm: idm, name: name, staffId: staffId });
+  log('登録結果: ' + JSON.stringify(data));
 
-  const staffId = enrollStaffId;
-  const name = enrollName;
-  let data = await gasRequest({ action: 'register', idm: idm, staffId: staffId });
-
-  // 別の人で登録済みのカード。退職者のカードを使い回すときに起きるので、聞いてから上書きする
-  if (data.needConfirm) {
-    stopWaiting();
-    const yes = confirm(
-      `このカードは「${data.currentName}」さんで登録されています。\n\n` +
-      `「${name}」さんのカードとして登録し直しますか？\n` +
-      `（${data.currentName} さんはこのカードで打刻できなくなります）`
-    );
-    if (!yes) {
-      showResult({ ok: false, message: '登録を取りやめました' });
-      return;
-    }
-    $('status').textContent = '登録しています…';
-    startWaiting();
-    data = await gasRequest({ action: 'register', idm: idm, staffId: staffId, overwrite: '1' });
-  }
-  log('登録結果: ' + (data.ok ? (data.message || 'OK') : (data.message || 'NG')));
-
-  if (!data.ok) {
+  if (data.ok) {
+    showResult({ ok: true, duplicated: false, name: name, type: data.updated ? '氏名を更新' : '登録完了', time: idm });
+  } else {
     showResult({ ok: false, message: data.message || '登録に失敗しました' });
-    return;
   }
-  rememberName(idm, data.name); // 通信が切れている日も氏名を出せるように
-  const label = data.already ? '登録済みです'
-    : data.updated ? '登録を切り替えました'
-    : '登録完了';
-  const note = data.otherCards > 0 ? `（${data.otherCards + 1}枚目のカード）` : '';
-  showResult({ ok: true, duplicated: false, name: data.name, type: label, time: 'カードID ' + idm + note });
 }
 
 // ---- 打刻履歴（自分のカードをかざして自分の分だけ見る） --------------
@@ -1469,17 +1388,15 @@ onEl('hPrev', 'click', (e) => { startHistoryTimer(); loadHistory(e.currentTarget
 onEl('hNext', 'click', (e) => { startHistoryTimer(); loadHistory(e.currentTarget.dataset.ym || ''); });
 
 // 社員証の登録
-$('enrollBtn').addEventListener('click', openEnroll);
-$('enrollLookup').addEventListener('click', enrollLookup);
-$('enrollNext').addEventListener('click', toEnroll);
-$('enrollCancel').addEventListener('click', enrollCancel);
-// Esc や戻る操作でダイアログが閉じられたときも、選択画面へ戻す
-$('enrollDlg').addEventListener('cancel', (e) => { e.preventDefault(); enrollCancel(); });
-$('enrollStaffId').addEventListener('input', enrollStaffIdChanged);
-$('enrollStaffId').addEventListener('keydown', (e) => {
+$('enrollBtn').addEventListener('click', toEnroll);
+$('enrollSave').addEventListener('click', enrollSubmit);
+$('enrollCancel').addEventListener('click', () => { $('enrollDlg').close(); toIdle(); });
+$('enrollName').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  if (enrollStaffId) toEnroll(); else enrollLookup();
+  const sid = $('enrollStaffId');
+  if (sid) sid.focus(); else enrollSubmit();
 });
+onEl('enrollStaffId', 'keydown', (e) => { if (e.key === 'Enter') enrollSubmit(); });
 
 $('settingsBtn').addEventListener('click', () => {
   $('gasUrl').value = getGasUrl();
