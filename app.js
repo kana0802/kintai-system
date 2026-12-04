@@ -1287,7 +1287,7 @@ function autoConnect(reason, attempt = 0) {
       if (!dev) {
         // 抜けている・まだ認識されていない・この端末で一度も許可していない、のどれか
         if (attempt === 0) log('自動接続: リーダーが見つかりません（差し込むと自動でつなぎます）');
-        $('status').textContent = 'リーダーが見つかりません。差し込むと自動でつながります';
+        $('status').textContent = 'リーダーを探しています…';
       } else {
         await openReader(dev);
         log('自動接続: 接続しました');
@@ -1302,7 +1302,7 @@ function autoConnect(reason, attempt = 0) {
     if (!ok && attempt + 1 < AUTO_RETRY_MS.length) {
       autoConnect(reason, attempt + 1);
     } else if (!ok) {
-      $('status').textContent = 'リーダーにつながりません。「リーダーに接続」を押すか、ケーブルを差し直してください';
+      $('status').textContent = 'リーダーにつながりません。ケーブルを抜いて、差し直してください';
     }
   }, AUTO_RETRY_MS[attempt]);
 }
