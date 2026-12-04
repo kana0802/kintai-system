@@ -374,7 +374,7 @@ function toIdle() {
 
 /** ②種別を選んで「カードをかざしてください」画面へ */
 function toArmed(type) {
-  if (!device || !polling) { alert('先にリーダーへ接続してください'); return; }
+  if (!device || !polling) { alertReaderNotReady(); return; }
   unlockAudio();   // ボタンを押した「今」なら音を鳴らせる状態にできる
   stopSpeaking();  // 前の人へのひとことが残っていれば止める
   clearArmTimers();
@@ -931,7 +931,7 @@ let enrollIdm = '';
 
 /** 登録モードに入る（カードをかざす待ち） */
 function toEnroll() {
-  if (!device || !polling) { alert('先にリーダーへ接続してください'); return; }
+  if (!device || !polling) { alertReaderNotReady(); return; }
   unlockAudio();
   stopSpeaking();
   clearArmTimers();
@@ -1014,7 +1014,7 @@ let histLoading = false;
 
 /** 履歴モードに入る（カードをかざす待ち） */
 function toHistoryArmed() {
-  if (!device || !polling) { alert('先にリーダーへ接続してください'); return; }
+  if (!device || !polling) { alertReaderNotReady(); return; }
   unlockAudio();
   stopSpeaking();
   clearArmTimers();
@@ -1261,6 +1261,19 @@ async function connect() {
     alert('接続に失敗しました: ' + err.message);
   } finally {
     connecting = false;
+  }
+}
+
+/**
+ * リーダーが使えない状態で出勤・退勤などが押されたときの案内。
+ * 職員が自分で直せるよう、やることを具体的に書く。
+ * （充電器の電気が途切れたあとは差し直すまで戻らない。2026-12-04 実機で確認）
+ */
+function alertReaderNotReady() {
+  if (autoTimer || connecting) {
+    alert('カードリーダーに接続しています。少し待ってから、もう一度押してください');
+  } else {
+    alert('カードリーダーがつながっていません。\nカードリーダーのケーブルを抜いて、差し直してください');
   }
 }
 
