@@ -195,13 +195,17 @@
 
 <dialog id="enrollDlg">
   <div style="font-weight:700; font-size:16px; margin-bottom:8px;">社員証を登録</div>
-  <div style="font-size:14px; margin-bottom:8px;">カードID: <span id="enrollIdm" style="font-weight:700; font-variant-numeric:tabular-nums;"></span></div>
-  <label style="font-size:14px;">氏名</label>
-  <input id="enrollName" type="text" placeholder="山田 太郎" autocomplete="off">
-  <label style="font-size:14px;">職員番号（PC打刻で同姓同名を見分けるために使います）</label>
-  <input id="enrollStaffId" type="text" placeholder="例：1234" autocomplete="off">
+  <label style="font-size:14px;">職員番号</label>
+  <input id="enrollStaffId" type="text" inputmode="numeric" placeholder="例：1234" autocomplete="off">
+  <!-- 氏名は人事管理システム（職員台帳）から引いて出す。手では入力させない -->
+  <div id="enrollFound" style="display:none; margin:0 0 16px;">
+    <div style="font-size:24px; font-weight:700;"><span id="enrollName"></span> さん</div>
+    <div id="enrollCards" style="font-size:13px; opacity:.8; margin-top:4px;"></div>
+  </div>
+  <div id="enrollMsg" style="font-size:14px; color:#ffb4a8; margin:0 0 16px; display:none;"></div>
   <div class="row">
-    <button class="foot" id="enrollSave">登録する</button>
+    <button class="foot" id="enrollLookup">氏名を確認</button>
+    <button class="foot" id="enrollNext" style="display:none;">この方の社員証を登録</button>
     <button class="foot secondary" id="enrollCancel">キャンセル</button>
   </div>
 </dialog>
