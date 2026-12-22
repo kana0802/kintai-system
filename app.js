@@ -1354,7 +1354,7 @@ function alertReaderNotReady() {
   if (autoTimer || connecting) {
     alert('カードリーダーに接続しています。少し待ってから、もう一度押してください');
   } else {
-    alert('カードリーダーがつながっていません。\nカードリーダーのケーブルを抜いて、差し直してください');
+    alert('カードリーダーがつながっていません。\nカードリーダーのケーブルを抜いて、差し直してください。\n\n直らないときは、画面下の「リーダーに接続」を押して、リーダー名を選んでください');
   }
 }
 
@@ -1396,7 +1396,7 @@ function autoConnect(reason, attempt = 0) {
     if (!ok && attempt + 1 < AUTO_RETRY_MS.length) {
       autoConnect(reason, attempt + 1);
     } else if (!ok) {
-      $('status').textContent = 'リーダーにつながりません。ケーブルを抜いて、差し直してください';
+      $('status').textContent = 'リーダーにつながりません。ケーブルを差し直してください。直らないときは、下の「リーダーに接続」を押してリーダー名を選んでください';
     }
   }, AUTO_RETRY_MS[attempt]);
 }
@@ -1438,7 +1438,7 @@ if (navigator.usb) {
     if (e.device === device) {
       polling = false; device = null; setConnected(false);
       log('リーダーが切断されました');
-      $('status').textContent = 'リーダーが切断されました（差し直すと自動でつながります）';
+      $('status').textContent = 'リーダーが切断されました（ケーブルを差し直してください。直らないときは、下の「リーダーに接続」を押してください）';
     }
   });
   // 差し込まれたとき・タブレットが認識し直したとき
